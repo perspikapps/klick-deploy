@@ -1,0 +1,84 @@
+# @format
+
+name: 'Deploy PHP Project'
+description: 'Deploy a PHP project using Deployer'
+branding:
+  icon: 'check'
+  color: 'blue'
+inputs:
+  app-version:
+    description: 'Full semantic version string'
+    required: false
+    default: ''
+  ssh-private-key:
+    description: 'SSH private key for deployment'
+    required: true
+    default: ''
+  known-hosts:
+    description: 'Known hosts for SSH'
+    required: true
+    default: ''
+  ssh-config:
+    description: 'SSH configuration'
+    required: false
+    default: ''
+  selector:
+    description: 'Selector for the deployment'
+    required: false
+    default: 'all'
+  environment:
+    description: 'Force deployment to a specific environment'
+    required: false
+    default: ''
+  branch-scope:
+    description: 'Branch name identifying an isolated per-branch preview deployment. Leave empty for a normal (non-preview) deployment.'
+    required: false
+    default: ''
+  gitversion-configFilePath:
+    description: 'Path to the GitVersion configuration file'
+    required: false
+    default: 'gitversion.yml'
+  default-user-mail:
+    description: 'Default user mail for db seeding'
+    required: false
+    default: ''
+  default-user-name:
+    description: 'Default user name db seeding'
+    required: false
+    default: ''
+  github-token:
+    description: 'GitHub token for reviewdog reporting of Deployer warnings/errors as check annotations. Defaults to github.token when not set.'
+    required: false
+    default: ''
+outputs:
+  deploy-url:
+    description: 'The deployed URL (https://<alias>). Empty if the selector matched no host or matched more than one.'
+    value: ${{ steps.deploy.outputs.deploy-url }}
+runs:
+  using: composite
+  steps:
+    # Run GitVersion to get the version number
+    - name: Run GitVersion
+      id: gitversion
+      uses: ./packages/perspikapps/klick-deploy/actions/run-gitversion
+      with:
+        configFilePath: ${{ inputs.gitversion-configFilePath }}
+
+    # Deploy the application to the development environment or force deployment
+    - name: Deploy Application
+      id: deploy
+      uses: tomgrv/actions/run-deployer@v2.5
+      with:
+        dep: deploy
+        options:
+          --app-version=${{ inputs.app-version || steps.gitversion.outputs.SemVer }}
+          --default-user-mail=${{ inputs.default-user-mail }}
+          --default-user-name=${{ inputs.default-user-name }}
+        selector: ${{ inputs.selector || 'all' }}
+        environment: ${{ inputs.environment }}
+        branch-scope: ${{ inputs.branch-scope }}
+        ssh-private-key: ${{ inputs.ssh-private-key }}
+        known-hosts: ${{ inputs.known-hosts }}
+        ssh-config: ${{ inputs.ssh-config }} # ssh_config; optional
+        github-token: ${{ inputs.github-token || github.token }}
+
