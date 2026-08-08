@@ -1,0 +1,108 @@
+# @format
+
+name: Deploy
+
+on:
+  push:
+    branches:
+      - main
+      - release/*
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+  pull_request:
+    types:
+      - ready_for_review
+      - synchronize
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to deploy to (e.g. production, staging, unstable). Leave empty to auto-detect from the branch/tag this workflow runs on.'
+        required: false
+        default: ''
+      branch-scope:
+        description: 'Optional branch name to create/update an isolated per-branch preview (only meaningful together with environment=unstable)'
+        required: false
+        default: ''
+      selector:
+        description: 'Additional host selector criteria (label1=value1&label2=value2)'
+        required: false
+        default: 'all'
+run-name: "${{ github.event_name == 'pull_request' && format('Publish alpha for PR #{0}', github.event.pull_request.number) || format('Publish on {0}', github.ref_name) }}"
+jobs:
+  list-hosts:
+    # For pull_request events, only deploy once the PR is ready for review:
+    # `ready_for_review` always carries draft=false (that's the transition
+    # itself), and `synchronize` (new commits) must be skipped while the PR
+    # is still a draft. Other event types (push/tags/workflow_dispatch) are
+    # unaffected.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
+    runs-on: ubuntu-latest
+    outputs:
+      hosts: ${{ steps.parse.outputs.hosts }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+      - name: Parse Deploy Config
+        id: parse
+        uses: ./packages/perspikapps/klick-deploy/actions/list-hosts
+        with:
+          selector: ${{ vars.SELECTOR || inputs.selector || 'all'}}
+          environment: ${{ vars.ENVIRONMENT || inputs.environment }}
+          labels: runner
+  deploy-hosts:
+    cancel-timeout-minutes: 30
+    concurrency: deploy-${{ matrix.hosts.host }}${{ github.event.pull_request.number && format('-pr{0}', github.event.pull_request.number) || '' }}
+    runs-on: ${{  matrix.hosts.runner || 'ubuntu-latest'  }}
+    strategy:
+      fail-fast: false
+      matrix:
+        hosts: ${{ fromJson(needs.list-hosts.outputs.hosts) }}
+    needs: list-hosts
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+      - name: Get commit author email
+        id: committer
+        run: echo "email=$(git log -1 --pretty=format:'%ae')" >> "$GITHUB_OUTPUT"
+      - name: Setup PHP & Composer Dependencies
+        uses: tomgrv/actions/setup-php@v0
+        with:
+          options: '--no-dev'
+      - uses: actions/setup-node@v3
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - name: Node Install Dependencies
+        run: npm install
+      - name: Node Build Assets
+        run: npm run build
+      - name: Deploy with perspikapps/klick-deploy
+        id: deploy
+        uses: ./packages/perspikapps/klick-deploy/actions/deploy
+        with:
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+          ssh-config: |
+            Host *
+              StrictHostKeyChecking no
+              UserKnownHostsFile /dev/null
+          known-hosts: ${{ secrets.KNOWN_HOSTS }}
+          environment: ${{ vars.ENVIRONMENT || inputs.environment }}
+          selector: alias=${{ matrix.hosts.host }}\&${{ vars.SELECTOR || 'all'}}
+          branch-scope: ${{ github.head_ref || inputs.branch-scope || '' }}
+          default-user-mail: ${{ steps.committer.outputs.email || secrets.DEFAULT_USER_MAIL }}
+          default-user-name: ${{ secrets.DEFAULT_USER_NAME }}
+      - name: Tag Deployed Version
+        uses: ./packages/tomgrv/actions/create-update-ref
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          ref: refs/tags/deploy/${{ matrix.hosts.host }}${{ github.event.pull_request.number && format('-pr{0}', github.event.pull_request.number) || '' }}
+          sha: ${{ github.sha }}
+      - name: Comment Deployment URL on PR
+        if: ${{ github.event_name == 'pull_request' && steps.deploy.outputs.deploy-url != '' }}
+        uses: ./packages/tomgrv/actions/create-pr-comment
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          pr-number: ${{ github.event.pull_request.number }}
+          key: deploy-${{ matrix.hosts.host }}
+          body: "🚀 Deployed **${{ matrix.hosts.host }}** → ${{ steps.deploy.outputs.deploy-url }}"

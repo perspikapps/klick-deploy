@@ -1,0 +1,48 @@
+# @format
+
+name: Teardown Preview
+
+on:
+  pull_request:
+    types:
+      - closed
+run-name: "Teardown preview for PR #${{ github.event.pull_request.number }} (${{ github.head_ref }})"
+jobs:
+  list-hosts:
+    runs-on: ubuntu-latest
+    outputs:
+      hosts: ${{ steps.parse.outputs.hosts }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+      - name: Parse Deploy Config
+        id: parse
+        uses: ./packages/perspikapps/klick-deploy/actions/list-hosts
+        with:
+          selector: ${{ vars.SELECTOR || 'all'}}
+          environment: ${{ vars.ENVIRONMENT || 'unstable' }}
+          labels: runner
+  teardown-hosts:
+    cancel-timeout-minutes: 30
+    concurrency: deploy-${{ matrix.hosts.host }}-pr${{ github.event.pull_request.number }}
+    runs-on: ${{  matrix.hosts.runner || 'ubuntu-latest'  }}
+    strategy:
+      fail-fast: false
+      matrix:
+        hosts: ${{ fromJson(needs.list-hosts.outputs.hosts) }}
+    needs: list-hosts
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+      - name: Teardown with perspikapps/klick-deploy
+        uses: ./packages/perspikapps/klick-deploy/actions/teardown
+        with:
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+          ssh-config: |
+            Host *
+              StrictHostKeyChecking no
+              UserKnownHostsFile /dev/null
+          known-hosts: ${{ secrets.KNOWN_HOSTS }}
+          environment: ${{ vars.ENVIRONMENT || 'unstable' }}
+          selector: alias=${{ matrix.hosts.host }}\&${{ vars.SELECTOR || 'all'}}
+          branch-scope: ${{ github.head_ref }}
